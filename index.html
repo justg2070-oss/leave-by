@@ -130,6 +130,12 @@ input[type=number]{font-family:var(--mono)}
 .item:first-child{border-top:none}
 .item .meta{font-size:14px;color:var(--muted)}
 .item b{font-weight:700}
+.sync-notice{display:block;width:100%;margin:12px 0 0;padding:10px 14px;border:1px solid var(--line);border-radius:14px;background:var(--card,var(--bg));color:var(--fg);font:600 14px var(--body);text-align:left;cursor:pointer}
+.sync-notice b{color:var(--accent-text)}
+.endpick,label.endpick{display:flex;flex-direction:row;flex:none;align-items:center;justify-content:flex-start;gap:8px;margin-top:6px;font-size:13px;color:var(--muted);font-weight:600}
+.endpick input{width:auto;min-height:32px;padding:4px 8px;font-size:13px}
+.item.ended b,.item.ended .meta{opacity:.55}
+.item.allend{border-top:none;padding-top:0}
 .note{font-size:13px;color:var(--muted);margin:0}
 .badge{font-size:11px;letter-spacing:.08em;text-transform:uppercase;background:var(--warn-bg);color:var(--warn-fg);padding:2px 6px;border-radius:4px;font-weight:700}
 .import{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:16px;display:flex;flex-direction:column;gap:12px}
@@ -396,6 +402,9 @@ input[type=number]{font-family:var(--mono)}
           <label>Starts<input id="fStart" type="time" required value="09:30"></label>
           <label>Ends<input id="fEnd" type="time" required value="10:20"></label>
         </div>
+        <div class="row">
+          <label>Last day (optional)<input id="fUntil" type="date"></label>
+        </div>
         <button class="btn" type="submit">Add to schedule</button>
       </form>
     </div>
@@ -532,7 +541,7 @@ input[type=number]{font-family:var(--mono)}
   function eventsOn(dt){
     const key=ymd(dt), d=dt.getDay();
     const shifts=(state.shifts||[]).filter(s=>s.date===key);
-    return state.events.filter(e=>e.days.includes(d)).concat(shifts).sort((a,b)=>toMin(a.start)-toMin(b.start));
+    return state.events.filter(e=>e.days.includes(d)&&!(e.until&&key>e.until)).concat(shifts).sort((a,b)=>toMin(a.start)-toMin(b.start));
   }
   // Live drive times from TomTom, kept in memory: from>to>date>arrive-minute -> {mins, delay}
   // ---- Weather at each place (Open-Meteo, from the place's saved address; no personal location) ----
@@ -742,7 +751,10 @@ input[type=number]{font-family:var(--mono)}
     // schedule list
     const sl=document.getElementById("schedList");
     const sorted=[...state.events].sort((a,b)=>Math.min(...a.days.map(x=>(x+6)%7))-Math.min(...b.days.map(x=>(x+6)%7))||toMin(a.start)-toMin(b.start));
-    sl.innerHTML=sorted.length?sorted.map(e=>`<div class="item"><div><b>${esc(e.label)}</b><div class="meta">${e.days.map(d=>DAY_NAMES[d]).join("/")} · ${fmt(toMin(e.start))}–${fmt(toMin(e.end))} · ${esc(e.place)}</div></div><button class="btn ghost" type="button" data-del="${e.id}">Remove</button></div>`).join(""):`<p class="note">No classes or shifts yet.</p>`;
+    const todayY=ymd(new Date());
+    const untilTxt=e=>!e.until?"":(e.until<todayY?"Ended ":"Last day ")+new Date(e.until+"T12:00").toLocaleDateString("en-US",{month:"short",day:"numeric"});
+    sl.innerHTML=sorted.length?(sorted.length>1?`<div class="item allend"><div><b>Quarter ends?</b><div class="meta">Set one last day for everything here</div></div><span class="endpick"><input type="date" id="allUntil" aria-label="Last day for all" value="${esc(sorted.every(e=>e.until===sorted[0].until)&&sorted[0].until||"")}"></span></div>`:"")+
+      sorted.map(e=>`<div class="item ${e.until&&e.until<todayY?"ended":""}"><div><b>${esc(e.label)}</b><div class="meta">${e.days.map(d=>DAY_NAMES[d]).join("/")} · ${fmt(toMin(e.start))}–${fmt(toMin(e.end))} · ${esc(e.place)}${e.until?" · "+untilTxt(e):""}</div><label class="endpick">Last day<input type="date" data-until="${e.id}" value="${esc(e.until||"")}"></label></div><button class="btn ghost" type="button" data-del="${e.id}">Remove</button></div>`).join(""):`<p class="note">No classes or shifts yet.</p>`;
 
     const placeOpts=state.places.filter(p=>p!==state.home).map(p=>`<option>${esc(p)}</option>`).join("")+`<option>${esc(state.home)}</option>`;
     document.getElementById("fPlace").innerHTML=placeOpts;
@@ -801,6 +813,14 @@ input[type=number]{font-family:var(--mono)}
       body.innerHTML=`<div class="mgrid">${cells}</div>`;
     }
   }
+  document.getElementById("schedList").addEventListener("change",e=>{
+    const i=e.target; if(i.type!=="date") return;
+    const v=/^\d{4}-\d{2}-\d{2}$/.test(i.value)?i.value:undefined;
+    const set=ev=>{ if(v) ev.until=v; else delete ev.until; };
+    if(i.id==="allUntil") state.events.forEach(set);
+    else { const ev=state.events.find(x=>x.id===+i.dataset.until); if(ev) set(ev); }
+    edited();
+  });
   document.getElementById("schedList").addEventListener("click",e=>{const b=e.target.closest("[data-del]");if(b){state.events=state.events.filter(x=>x.id!==+b.dataset.del);edited();}});
   document.getElementById("timesList").addEventListener("change",e=>{const i=e.target;if(i.dataset.k){state.times[i.dataset.k]=Math.max(0,+i.value||0);edited();}});
   document.getElementById("buffer").addEventListener("change",e=>{state.buffer=Math.max(0,+e.target.value||0);edited();});
@@ -810,7 +830,8 @@ input[type=number]{font-family:var(--mono)}
     if(!label||!start||!end) return;
     if(toMin(end)<=toMin(start)){ document.getElementById("fEnd").setCustomValidity("End time must be after the start time");document.getElementById("fEnd").reportValidity();return; }
     document.getElementById("fEnd").setCustomValidity("");
-    state.events.push({id:Date.now(),label,place:document.getElementById("fPlace").value,days:document.getElementById("fDays").value.split(",").map(Number),start,end});
+    const until=document.getElementById("fUntil").value||undefined;
+    state.events.push({id:Date.now(),label,place:document.getElementById("fPlace").value,days:document.getElementById("fDays").value.split(",").map(Number),start,end,...(until?{until}:{})});
     document.getElementById("fLabel").value=""; edited();
   });
   document.getElementById("fEnd").addEventListener("input",e=>e.target.setCustomValidity(""));
@@ -1013,6 +1034,15 @@ input[type=number]{font-family:var(--mono)}
     return state.sync.cals;
   }
 
+  // A visible heads-up when shifts couldn't refresh, so an old copy never passes silently.
+  function showSyncNotice(){
+    let n=document.getElementById("syncNotice");
+    if(!n){ n=document.createElement("button"); n.type="button"; n.id="syncNotice"; n.className="sync-notice";
+      n.innerHTML="⚠️ Your shifts may be out of date. <b>Reconnect Google Calendar</b>";
+      n.addEventListener("click",()=>{ hideSyncNotice(); syncShifts(true); });
+      const s=document.getElementById("sign"); s.parentNode.insertBefore(n,s.nextSibling); }
+  }
+  function hideSyncNotice(){ const n=document.getElementById("syncNotice"); if(n) n.remove(); }
   async function syncShifts(fromClick){
     syncBtn.disabled=true; sStatus.textContent="Syncing…";
     try{
@@ -1030,7 +1060,7 @@ input[type=number]{font-family:var(--mono)}
           shifts.push({id:c.id+"#"+i,cal:c.id,date:ymd(s),label:cleanTitle(e.summary||"Event"),start:hm(s),end:hm(en),place:mp||c.place,matched:!!mp});
         });
       }
-      state.shifts=shifts; state.sync.at=Date.now();
+      state.shifts=shifts; state.sync.at=Date.now(); hideSyncNotice();
       if(state.sample){ state.events=state.events.filter(ev=>!/lifeguard shift/i.test(ev.label)); }
       edited();
       const newPlaces=cals.filter(c=>c.place===c.name&&!(state.times&&Object.keys(state.times).some(k=>k.split("|").includes(c.name))));
@@ -1039,9 +1069,9 @@ input[type=number]{font-family:var(--mono)}
     }catch(e){
       if(e&&e.code==="needs_reauth"&&window.LB){
         if(fromClick){ sStatus.textContent="Connecting to Google Calendar…"; LB.connectCalendar().catch(()=>{ sStatus.textContent="Couldn't open Google sign-in. Try again."; }); return; }
-        sStatus.textContent="Tap Sync shifts to refresh your shifts."; return;
+        sStatus.textContent="Google Calendar needs reconnecting. Tap Sync shifts."; showSyncNotice(); return;
       }
-      sStatus.textContent=errCopy(e);
+      sStatus.textContent=errCopy(e); if(!fromClick) showSyncNotice();
     }
     finally{ syncBtn.disabled=false; }
   }
@@ -1058,7 +1088,11 @@ input[type=number]{font-family:var(--mono)}
       const hasCals=state.sync&&state.sync.cals&&state.sync.cals.length;
       if(hasCals) syncBtn.textContent="Sync shifts";
       if(window.LB&&LB.takeJustConnected()){ box.open=true; syncBtn.textContent="Sync shifts"; syncShifts(true); }
-      else if(hasCals&&connected()) syncShifts(false);
+      else if(hasCals) syncShifts(false);
+      // Coming back to the app (phones keep it open for days): refresh if it's been 15+ minutes.
+      document.addEventListener("visibilitychange",()=>{
+        if(document.visibilityState==="visible"&&state.sync&&state.sync.cals&&state.sync.cals.length&&Date.now()-(state.sync.at||0)>15*60000) syncShifts(false);
+      });
     }catch(e){}
   })();
 
