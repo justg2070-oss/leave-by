@@ -30,16 +30,29 @@ export default async function handler(req, res) {
         params.set("lon", String(+input.position[0]));
         params.set("lat", String(+input.position[1]));
       }
+      const shape = (hit, label) => res.status(200).json({
+        features: [{
+          geometry: { coordinates: [hit.position.lon, hit.position.lat] },
+          properties: { address: { freeformAddress: label } },
+        }],
+      });
+      // Fuzzy search first: it finds businesses by name ("Duvall Family Dental") as well as addresses,
+      // biased toward the position given (usually your home).
+      const fz = await fetch(`${BASE}/search/2/search/${encodeURIComponent(q)}.json?${params}&typeahead=false`);
+      if (fz.ok) {
+        const j = await fz.json();
+        const hit = j.results && j.results[0];
+        if (hit && hit.position && (hit.type === "POI" || hit.type === "Point Address" || hit.type === "Address Range" || hit.type === "Street")) {
+          const addr = (hit.address && hit.address.freeformAddress) || q;
+          return shape(hit, hit.poi && hit.poi.name ? `${hit.poi.name}, ${addr}` : addr);
+        }
+      }
       const r = await fetch(`${BASE}/search/2/geocode/${encodeURIComponent(q)}.json?${params}`);
       if (!r.ok) return res.status(502).json({ error: "TomTom geocode failed", status: r.status });
       const j = await r.json();
       const hit = j.results && j.results[0];
-      return res.status(200).json({
-        features: hit && hit.position ? [{
-          geometry: { coordinates: [hit.position.lon, hit.position.lat] },
-          properties: { address: { freeformAddress: (hit.address && hit.address.freeformAddress) || q } },
-        }] : [],
-      });
+      if (hit && hit.position) return shape(hit, (hit.address && hit.address.freeformAddress) || q);
+      return res.status(200).json({ features: [] });
     }
 
     if (tool === "tomtom-routing") {

@@ -534,7 +534,7 @@ input[type=number]{font-family:var(--mono)}
     [/engl|writ|essay|comm/i,"✍️"],[/hist|poli|psych|soc/i,"📜"],
     [/exam|midterm|final|quiz/i,"📝"],[/\blab\b/i,"🔬"],
     [/lifeguard|guard|swim|pool|aquatic|\bbac\b|inservice|wave/i,"🛟"],[/ref|soccer|match/i,"⚽"],
-    [/gym|workout|lift|climb/i,"🏋️"],[/shift|work|job/i,"💼"],
+    [/dent(al|ist)|orthodon/i,"🦷"],[/doctor|clinic|medical|physician|urgent care|\bdr\.?\s/i,"🩺"],[/gym|workout|lift|climb/i,"🏋️"],[/shift|work|job/i,"💼"],
     [/lecture|class|section|seminar|uw|campus/i,"📚"]
   ];
   function emojiFor(ev){ const s=(ev.label||"")+" "+(ev.place||""); for(const [re,e] of EMOJI) if(re.test(s)) return e; return "📍"; }
@@ -996,6 +996,16 @@ input[type=number]{font-family:var(--mono)}
     return null;
   }
 
+  // An event whose location isn't one of your places (say "Duvall Family Dental") becomes its own stop,
+  // looked up with TomTom, instead of silently counting as home. Online meetings are skipped.
+  function eventPlace(loc){
+    const full=String(loc||"").trim().slice(0,160);
+    if(full.length<3||/https?:|zoom|meet\.google|teams\.microsoft|webex|online|virtual|phone call/i.test(full)) return null;
+    const name=full.split(",")[0].trim().slice(0,40); if(name.length<2) return null;
+    const have=state.places.find(p=>p.toLowerCase()===name.toLowerCase()); if(have) return have;
+    state.autoPlaces=state.autoPlaces||{}; state.autoPlaces[name]=full;
+    state.places.push(name); return name;
+  }
   function renderCalRows(){
     const cals=(state.sync&&state.sync.cals)||[];
     if(!cals.length) return;
@@ -1056,11 +1066,16 @@ input[type=number]{font-family:var(--mono)}
           if(e.status==="cancelled") return;
           const s=evTime(e.start), en=evTime(e.end);
           if(!s||!en||en<=s||ymd(s)!==ymd(en)) return;
-          const mp=matchPlace(e.location);
+          const mp=matchPlace(e.location)||eventPlace(e.location);
           shifts.push({id:c.id+"#"+i,cal:c.id,date:ymd(s),label:cleanTitle(e.summary||"Event"),start:hm(s),end:hm(en),place:mp||c.place,matched:!!mp});
         });
       }
       state.shifts=shifts; state.sync.at=Date.now(); hideSyncNotice();
+      // Places added from event locations: drop ones no event uses anymore; look up new ones.
+      const auto=state.autoPlaces||{};
+      Object.keys(auto).forEach(pl=>{ if(!shifts.some(s=>s.place===pl)&&!state.events.some(ev=>ev.place===pl)){ delete auto[pl]; state.places=state.places.filter(x=>x!==pl); if(state.loc) delete state.loc[pl]; } });
+      state.autoPlaces=auto;
+      Object.keys(auto).filter(pl=>!coordOf(pl)).forEach(pl=>{ geocodePlace(pl,auto[pl]).then(r=>{ if(r&&!r.ok) console.warn("Couldn't find",pl); }); });
       if(state.sample){ state.events=state.events.filter(ev=>!/lifeguard shift/i.test(ev.label)); }
       edited();
       const newPlaces=cals.filter(c=>c.place===c.name&&!(state.times&&Object.keys(state.times).some(k=>k.split("|").includes(c.name))));
@@ -1149,7 +1164,7 @@ input[type=number]{font-family:var(--mono)}
   async function geocodePlace(pl,q){
     if(!maps) return {ok:false,text:"live traffic isn't available right now. Your typical drive times will be used instead."};
     try{
-      const r=await maps.callTool(TT,"tomtom-geocode",{query:q,limit:1,countries:["US"],position:[-122.12,47.62]});
+      const r=await maps.callTool(TT,"tomtom-geocode",{query:q,limit:1,countries:["US"],position:coordOf(state.home)||[-122.12,47.62]});
       const f=r.payload&&Array.isArray(r.payload.features)&&r.payload.features[0];
       const c=f&&f.geometry&&f.geometry.coordinates;
       if(!Array.isArray(c)||c.length!==2) return {ok:false,text:"couldn't find that address. Try adding the city."};
@@ -1166,7 +1181,7 @@ input[type=number]{font-family:var(--mono)}
     if(!maps){ out.textContent="Live traffic isn't available right now, so Leave By uses your typical drive times instead."; return; }
     b.disabled=true; out.className="found"; out.textContent="Looking it up…";
     try{
-      const r=await maps.callTool(TT,"tomtom-geocode",{query:q,limit:1,countries:["US"],position:[-122.12,47.62]});
+      const r=await maps.callTool(TT,"tomtom-geocode",{query:q,limit:1,countries:["US"],position:coordOf(state.home)||[-122.12,47.62]});
       const f=r.payload&&Array.isArray(r.payload.features)&&r.payload.features[0];
       const c=f&&f.geometry&&f.geometry.coordinates;
       if(!Array.isArray(c)||c.length!==2){ out.textContent="Couldn't find that address. Try adding the city."; return; }
